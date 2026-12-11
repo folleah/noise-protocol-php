@@ -3,10 +3,6 @@
 [![PHP 8.0+ (64-bit)](https://img.shields.io/badge/PHP-8.0%2B%20%2864--bit%29-777BB4?logo=php&logoColor=white)](./composer.json)
 [![Noise revision 34](https://img.shields.io/badge/Noise-revision%2034-2F6F73)](https://noiseprotocol.org/noise.html)
 
-Noise Protocol for PHP implements Noise handshakes and encrypted transport using
-Sodium. Choose a handshake pattern based on which peer keys are known in advance,
-then use the cipher states returned by the handshake to exchange encrypted messages.
-
 ## Use Noise Protocol for PHP
 
 ### Run the example
