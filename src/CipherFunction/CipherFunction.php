@@ -27,9 +27,9 @@ interface CipherFunction
     public function decrypt(string $k, int $n, string $ad, string $cipherText): string;
 
     /**
-     * @return string - pseudo-random bytes cipher key
+     * @return string - next cipher key derived from the current key
      */
-    public function reKey(): string;
+    public function reKey(string $k): string;
 
     /**
      * @return string - Function name

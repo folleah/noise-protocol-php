@@ -3,7 +3,8 @@
     "version": "1.0.0",
     "require": {
         "ext-sodium": "*",
-        "php": ">=8.0"
+        "php": ">=8.0",
+        "php-64bit": "*"
     },
     "autoload": {
         "psr-4": {

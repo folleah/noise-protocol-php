@@ -6,11 +6,12 @@ final class ByteHelper
 {
     public static function intAlloc(int $value, int $length): string
     {
-        $str = (string)$value;
-        while (strlen($str) < $length) {
-            $str .= "\0";
+        $bytes = '';
+        for ($i = 0; $i < $length; ++$i) {
+            $bytes .= chr($value & 0xff);
+            $value >>= 8;
         }
 
-        return $str;
+        return $bytes;
     }
 }

@@ -11,7 +11,7 @@ final class Sha512 implements HashFunction
 
     public function hash(string $input): string
     {
-        return hash($this->__toString(), $input);
+        return hash($this->__toString(), $input, true);
     }
 
     public function __toString(): string

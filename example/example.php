@@ -1,8 +1,8 @@
 <?php
 
-require '../vendor/autoload.php';
+require __DIR__ . '/../vendor/autoload.php';
 
-use Invariance\NoiseProtocol\CipherFunction\AesGcm;
+use Invariance\NoiseProtocol\CipherFunction\ChaChaPoly;
 use Invariance\NoiseProtocol\DhFunction\Curve25519;
 use Invariance\NoiseProtocol\HashFunction\Sha256;
 use Invariance\NoiseProtocol\Internal\HandshakeState;
@@ -12,7 +12,7 @@ use Invariance\NoiseProtocol\ProtocolConfig;
 use Invariance\NoiseProtocol\ProtocolSuite;
 
 $suite = new ProtocolSuite(
-    new AesGcm(),
+    new ChaChaPoly(),
     new Sha256(),
     new Curve25519()
 );
@@ -42,14 +42,14 @@ echo 'MsgLen: ' . strlen($msg->getData()) . PHP_EOL;
 echo 'ResLen: ' . strlen($res->getData()) . PHP_EOL;
 echo 'Result: ' . $res->getData() . PHP_EOL . PHP_EOL;
 
-echo '<- e, dhee, s, dhse:' . PHP_EOL;
+echo '<- e, ee, s, es:' . PHP_EOL;
 $msg = $responder->writeMessage(null);
 $res = $initiator->readMessage($msg->getData());
 echo 'MsgLen: ' . strlen($msg->getData()) . PHP_EOL;
 echo 'ResLen: ' . strlen($res->getData()) . PHP_EOL;
 echo 'Result: ' . $res->getData() . PHP_EOL . PHP_EOL;
 
-echo '-> s, dhse:' . PHP_EOL;
+echo '-> s, se:' . PHP_EOL;
 $payload = 'Test payload data 921831289751682943762839716298';
 $msg = $initiator->writeMessage($payload);
 $res = $responder->readMessage($msg->getData());
@@ -76,7 +76,7 @@ echo 'Original: "Lubba"' . PHP_EOL;
 echo 'Encrypted: ' . bin2hex($msg) . PHP_EOL;
 echo 'Decrypted: ' . $res . PHP_EOL . PHP_EOL;
 
-echo 'Transport message R <- I:' . PHP_EOL;
+echo 'Transport message R -> I:' . PHP_EOL;
 $msg = $csI2->encryptWithAd('Dub dub!');
 $res = $csR2->decryptWithAd($msg);
 echo 'Original: "Dub dub!"' . PHP_EOL;

@@ -28,7 +28,7 @@ final class AesGcm implements CipherFunction
         return sodium_crypto_aead_aes256gcm_encrypt(
             $plainText,
             $ad,
-            ByteHelper::intAlloc($n, SODIUM_CRYPTO_AEAD_AES256GCM_NPUBBYTES),
+            "\0\0\0\0" . strrev(ByteHelper::intAlloc($n, 8)),
             $k
         );
     }
@@ -46,7 +46,7 @@ final class AesGcm implements CipherFunction
         $res = sodium_crypto_aead_aes256gcm_decrypt(
             $cipherText,
             $ad,
-            ByteHelper::intAlloc($n, SODIUM_CRYPTO_AEAD_AES256GCM_NPUBBYTES),
+            "\0\0\0\0" . strrev(ByteHelper::intAlloc($n, 8)),
             $k
         );
 
@@ -60,9 +60,9 @@ final class AesGcm implements CipherFunction
     /**
      * @inheritDoc
      */
-    public function reKey(): string
+    public function reKey(string $k): string
     {
-        return random_bytes(SODIUM_CRYPTO_AEAD_AES256GCM_KEYBYTES);
+        return substr($this->encrypt($k, -1, '', str_repeat("\0", 32)), 0, 32);
     }
 
     public function __toString(): string

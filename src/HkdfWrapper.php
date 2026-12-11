@@ -31,15 +31,15 @@ final class HkdfWrapper
         }
 
         $tempKey = hash_hmac((string)$hashFunc, $inputKeyMaterial, $ck, true);
-        $out1 = hash_hmac((string)$hashFunc, pack('s', 0x01), $tempKey, true);
-        $out2 = hash_hmac((string)$hashFunc, $out1 . pack('s', 0x02), $tempKey, true);
+        $out1 = hash_hmac((string)$hashFunc, pack('C', 0x01), $tempKey, true);
+        $out2 = hash_hmac((string)$hashFunc, $out1 . pack('C', 0x02), $tempKey, true);
 
         if ($numOutputs === 2) {
             $output($out1, $out2);
             return;
         }
 
-        $out3 = hash_hmac((string)$hashFunc, $out2 . pack('s', 0x03), $tempKey, true);
+        $out3 = hash_hmac((string)$hashFunc, $out2 . pack('C', 0x03), $tempKey, true);
         $output($out1, $out2, $out3);
     }
 }

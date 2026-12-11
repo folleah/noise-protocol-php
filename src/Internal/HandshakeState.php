@@ -5,275 +5,285 @@ namespace Invariance\NoiseProtocol\Internal;
 use Invariance\NoiseProtocol\Exception\NoiseProtocolException;
 use Invariance\NoiseProtocol\KeyPair;
 use Invariance\NoiseProtocol\Language\HandshakePattern;
-use Invariance\NoiseProtocol\Language\MessagePattern;
 use Invariance\NoiseProtocol\Language\Token;
 use Invariance\NoiseProtocol\ProtocolConfig;
 use Invariance\NoiseProtocol\ProtocolResponse;
 use Invariance\NoiseProtocol\ProtocolSuite;
-use SplQueue;
 
 final class HandshakeState
 {
-    private KeyPair|null $s;
-
-    private KeyPair|null $e;
-
-    private string|null $rs;
-
-    private string|null $re;
+    private ?KeyPair $s;
+    private ?KeyPair $e;
+    private ?string $rs;
+    private ?string $re;
 
     private bool $initiator;
-
-    /**
-     * @var SplQueue|MessagePattern[]
-     */
-    private array|SplQueue $messagePatterns;
+    private bool $failed = false;
+    private int $messageIndex = 0;
+    private array $messagePatterns;
+    private array $presharedKeys;
+    private bool $pskMode;
 
     private ProtocolSuite $suite;
+    private ?SymmetricState $symmetricState;
+    private ?string $handshakeHash = null;
 
-    private SymmetricState $symmetricState;
-
-    /**
-     * @throws NoiseProtocolException
-     */
     public function __construct(ProtocolConfig $config)
     {
         $this->suite = $config->getSuite();
-        $this->symmetricState = new SymmetricState(
-            $this->suite,
-            $config->getProtocolName()
-        );
-
-        $handshakePatternInstance = HandshakePattern::instantiate($config->getHandshakePattern());
-
-//        if ($config->getS() !== null && strlen($config->getS()->getSecretKey()) !== $this->suite->getDhFunction()->getLen()) {
-//            throw new NoiseProtocolException('Invalid local static private key.');
-//        }
-//
-//        if ($config->getS() === null && $handshakePatternInstance->localRequired($config->isInitiator())) {
-//            throw new NoiseProtocolException('Local static private key required, but not provided.');
-//        }
-//
-//        if ($config->getS() !== null && !$handshakePatternInstance->localRequired($config->isInitiator())) {
-//            throw new NoiseProtocolException('Local static private key provided, but not required.');
-//        }
-//
-//        if ($config->getRs() !== null && strlen($config->getRs()) !== $this->suite->getDhFunction()->getLen()) {
-//            throw new NoiseProtocolException('Invalid remote static public key.');
-//        }
-//
-//        if ($config->getRs() === null && $handshakePatternInstance->remoteRequired($config->isInitiator())) {
-//            throw new NoiseProtocolException('Remote static public key required, but not provided.');
-//        }
-//
-//        if ($config->getRs() !== null && !$handshakePatternInstance->remoteRequired($config->isInitiator())) {
-//            throw new NoiseProtocolException('Remote static public key provided, but not required.');
-//        }
-//
-//        if ((protocol.Modifiers & PatternModifiers.Fallback) != 0)
-//        {
-//        throw new ArgumentException($"Fallback modifier can only be applied by calling the {nameof(Fallback)} method.");
-//        }
-
-        $this->symmetricState->mixHash($config->getPrologue());
-        $this->messagePatterns = new SplQueue();
-
         $this->initiator = $config->isInitiator();
         $this->s = $config->getS();
         $this->e = $config->getE();
         $this->rs = $config->getRs();
         $this->re = $config->getRe();
+        $this->presharedKeys = array_values($config->getPresharedKeys());
+        $this->pskMode = $this->presharedKeys !== [];
 
-        $this->processPreMessages($handshakePatternInstance);
-        foreach ($handshakePatternInstance->messagePatterns() as $pattern) {
-            $this->messagePatterns->enqueue($pattern);
+        $pattern = HandshakePattern::instantiate($config->getHandshakePattern());
+        $this->messagePatterns = array_map('iterator_to_array', $pattern->messagePatterns());
+        foreach (array_keys($config->getPresharedKeys()) as $position) {
+            if ($position > count($this->messagePatterns)) {
+                throw new NoiseProtocolException('PSK position %d exceeds the number of handshake messages.', $position);
+            }
+            if ($position === 0) {
+                array_unshift($this->messagePatterns[0], Token::PSK);
+            } else {
+                $this->messagePatterns[$position - 1][] = Token::PSK;
+            }
+        }
+
+        $this->validateKeys($pattern);
+        $this->symmetricState = new SymmetricState($this->suite, $config->getProtocolName());
+        $this->symmetricState->mixHash($config->getPrologue());
+        $this->mixPreMessage($pattern->initiator(), $this->initiator);
+        $this->mixPreMessage($pattern->responder(), !$this->initiator);
+    }
+
+    private function __clone()
+    {
+    }
+
+    private function validateKeys(HandshakePattern $pattern): void
+    {
+        $local = $this->initiator ? $pattern->initiator() : $pattern->responder();
+        $remote = $this->initiator ? $pattern->responder() : $pattern->initiator();
+        $localStaticRequired = $local->hasToken(Token::S);
+        $sendsEphemeral = false;
+        foreach ($pattern->messagePatterns() as $index => $message) {
+            if (($index % 2 === 0) === $this->initiator) {
+                $localStaticRequired = $localStaticRequired || $message->hasToken(Token::S);
+                $sendsEphemeral = $sendsEphemeral || $message->hasToken(Token::E);
+            }
+        }
+
+        if ($localStaticRequired !== ($this->s !== null)) {
+            throw new NoiseProtocolException('Unexpected or missing local static key for this handshake pattern.');
+        }
+        if ($remote->hasToken(Token::S) !== ($this->rs !== null)) {
+            throw new NoiseProtocolException('Unexpected or missing remote static key for this handshake pattern.');
+        }
+        if (($local->hasToken(Token::E) && $this->e === null)
+            || (!$local->hasToken(Token::E) && !$sendsEphemeral && $this->e !== null)
+            || $remote->hasToken(Token::E) !== ($this->re !== null)
+        ) {
+            throw new NoiseProtocolException('Unexpected or missing ephemeral key for this handshake pattern.');
+        }
+
+        $length = $this->suite->getDhFunction()->getLen();
+        foreach ([$this->s, $this->e] as $keyPair) {
+            if ($keyPair !== null
+                && (strlen($keyPair->getPublicKey()) !== $length || strlen($keyPair->getSecretKey()) !== $length)
+            ) {
+                throw new NoiseProtocolException('Invalid local key pair length.');
+            }
+        }
+        foreach ([$this->rs, $this->re] as $publicKey) {
+            if ($publicKey !== null && strlen($publicKey) !== $length) {
+                throw new NoiseProtocolException('Invalid remote public key length.');
+            }
         }
     }
 
-    private function processPreMessages(HandshakePattern $handshakePattern): void
+    private function mixPreMessage(iterable $tokens, bool $local): void
     {
-        foreach ($handshakePattern->initiator() as $token) {
+        foreach ($tokens as $token) {
+            $publicKey = match ($token) {
+                Token::E => $local ? $this->e->getPublicKey() : $this->re,
+                Token::S => $local ? $this->s->getPublicKey() : $this->rs,
+            };
             if ($token === Token::E) {
-                $this->symmetricState->mixHash(
-                    $this->initiator
-                        ? $this->e->getPublicKey()
-                        : $this->re
-                );
-            }
-
-            if ($token === Token::S) {
-                $this->symmetricState->mixHash(
-                    $this->initiator
-                        ? $this->s->getPublicKey()
-                        : $this->rs
-                );
-            }
-        }
-
-        foreach ($handshakePattern->responder() as $token) {
-            if ($token === Token::E) {
-                $this->symmetricState->mixHash(
-                    $this->initiator
-                        ? $this->re
-                        : $this->e->getPublicKey()
-                );
-            }
-
-            if ($token === Token::S) {
-                $this->symmetricState->mixHash(
-                    $this->initiator
-                        ? $this->rs
-                        : $this->s->getPublicKey()
-                );
+                $this->mixEphemeral($publicKey);
+            } else {
+                $this->symmetricState->mixHash($publicKey);
             }
         }
     }
 
-    /**
-     * @throws NoiseProtocolException
-     */
-    public function writeMessage(string|null $message): ProtocolResponse
+    public function writeMessage(?string $message = null): ProtocolResponse
     {
-        if ($message === null) {
-            $message = '';
-        }
+        $message ??= '';
+        $tokens = $this->nextMessage(true);
+        $this->checkWireLength(strlen($message) + $this->messageOverhead($tokens));
 
-        if ($this->messagePatterns->count() === 0) {
-            throw new NoiseProtocolException('Cannot call writeMessage after the handshake has already been completed.');
-        }
-
-        if (strlen($message) > ProtocolConfig::MAX_MESSAGE_LENGTH) {
-            throw new NoiseProtocolException('Noise message must be less than or equal to %s bytes in length.', ProtocolConfig::MAX_MESSAGE_LENGTH);
-        }
-
-        $messageBuffer = '';
-        /** @var MessagePattern $nextMsg */
-        $nextMsg = $this->messagePatterns->dequeue();
-        foreach ($nextMsg as $token) {
+        $this->failed = true;
+        $buffer = '';
+        foreach ($tokens as $token) {
             switch ($token) {
                 case Token::E:
-                    $this->e = $this->suite->getDhFunction()->generateKeyPair();
-                    $messageBuffer .= $this->e->getPublicKey();
-                    $this->symmetricState->mixHash($this->e->getPublicKey());
+                    $this->e ??= $this->suite->getDhFunction()->generateKeyPair();
+                    $publicKey = $this->e->getPublicKey();
+                    $buffer .= $publicKey;
+                    $this->mixEphemeral($publicKey);
                     break;
                 case Token::S:
-                    $messageBuffer .= $this->symmetricState->encryptAndHash($this->s->getPublicKey());
-                    break;
-                case Token::EE:
-                    $this->symmetricState->mixKey(
-                        $this->suite->getDhFunction()->dh($this->e, $this->re)
-                    );
-                    break;
-                case Token::ES:
-                    $this->symmetricState->mixKey(
-                        $this->initiator
-                            ? $this->suite->getDhFunction()->dh($this->e, $this->rs)
-                            : $this->suite->getDhFunction()->dh($this->s, $this->re)
-                    );
-                    break;
-                case Token::SE:
-                    $this->symmetricState->mixKey(
-                        $this->initiator
-                            ? $this->suite->getDhFunction()->dh($this->s, $this->re)
-                            : $this->suite->getDhFunction()->dh($this->e, $this->rs)
-                    );
-                    break;
-                case Token::SS:
-                    $this->symmetricState->mixKey(
-                        $this->suite->getDhFunction()->dh($this->s, $this->rs)
-                    );
+                    $buffer .= $this->symmetricState->encryptAndHash($this->s->getPublicKey());
                     break;
                 default:
-                    throw new NoiseProtocolException('Invalid message token %s.', $token);
+                    $this->mixKeyToken($token);
+                    break;
             }
         }
 
-        $messageBuffer .= $this->symmetricState->encryptAndHash($message);
+        return $this->finishMessage($buffer . $this->symmetricState->encryptAndHash($message));
+    }
 
-        // if message patterns end, return new cipher states
-        if ($this->messagePatterns->count() === 0) {
-            $cStates = $this->symmetricState->split();
-            return new ProtocolResponse($messageBuffer, $cStates[0], $cStates[1]);
-        } else {
-            return new ProtocolResponse($messageBuffer);
+    public function readMessage(?string $message): ProtocolResponse
+    {
+        $message ??= '';
+        $tokens = $this->nextMessage(false);
+        $this->failed = true;
+        $this->checkWireLength(strlen($message));
+        if (strlen($message) < $this->messageOverhead($tokens)) {
+            throw new NoiseProtocolException('Truncated Noise handshake message.');
+        }
+
+        $offset = 0;
+        $keyLength = $this->suite->getDhFunction()->getLen();
+        foreach ($tokens as $token) {
+            switch ($token) {
+                case Token::E:
+                    $this->re = substr($message, $offset, $keyLength);
+                    $offset += $keyLength;
+                    $this->mixEphemeral($this->re);
+                    break;
+                case Token::S:
+                    $length = $keyLength + $this->tagLength($this->symmetricState->getCipherState()->hasKey());
+                    $this->rs = $this->symmetricState->decryptAndHash(substr($message, $offset, $length));
+                    $offset += $length;
+                    break;
+                default:
+                    $this->mixKeyToken($token);
+                    break;
+            }
+        }
+
+        return $this->finishMessage($this->symmetricState->decryptAndHash(substr($message, $offset)));
+    }
+
+    public function getHandshakeHash(): string
+    {
+        $this->requireCompleted();
+
+        return $this->handshakeHash;
+    }
+
+    public function getRemoteStaticKey(): ?string
+    {
+        $this->requireCompleted();
+
+        return $this->rs;
+    }
+
+    private function requireCompleted(): void
+    {
+        if ($this->failed || $this->messageIndex !== count($this->messagePatterns)) {
+            throw new NoiseProtocolException('Noise handshake has not completed successfully.');
         }
     }
 
-    /**
-     * @throws NoiseProtocolException
-     */
-    public function readMessage(string|null $message): ProtocolResponse
+    private function nextMessage(bool $writing): array
     {
-        if ($message === null) {
-            $message = '';
+        if ($this->failed || !isset($this->messagePatterns[$this->messageIndex])) {
+            throw new NoiseProtocolException('Noise handshake has already ended.');
+        }
+        $localTurn = ($this->messageIndex % 2 === 0) === $this->initiator;
+        if ($localTurn !== $writing) {
+            throw new NoiseProtocolException('Unexpected read or write for the current Noise handshake turn.');
         }
 
-        if ($this->messagePatterns->count() === 0) {
-            throw new NoiseProtocolException('Cannot call readMessage after the handshake has already been completed.');
-        }
+        return $this->messagePatterns[$this->messageIndex];
+    }
 
-        if (strlen($message) > ProtocolConfig::MAX_MESSAGE_LENGTH) {
-            throw new NoiseProtocolException('Noise message must be less than or equal to %s bytes in length.', ProtocolConfig::MAX_MESSAGE_LENGTH);
+    private function checkWireLength(int $length): void
+    {
+        if ($length > ProtocolConfig::MAX_MESSAGE_LENGTH) {
+            throw new NoiseProtocolException('Noise message must be at most %d bytes.', ProtocolConfig::MAX_MESSAGE_LENGTH);
         }
+    }
 
-        $handledBytes = 0;
-        /** @var MessagePattern $nextMsg */
-        $nextMsg = $this->messagePatterns->dequeue();
-        foreach ($nextMsg as $token) {
-            switch ($token) {
-                case Token::E:
-                    $readBytes = $this->suite->getDhFunction()->getLen();
-                    $this->re = substr($message, $handledBytes, $readBytes);
-                    $this->symmetricState->mixHash($this->re);
-                    $handledBytes += $readBytes;
-                    break;
-                case Token::S:
-                    $readBytes = $this->symmetricState->getCipherState()->hasKey()
-                        ? $this->suite->getDhFunction()->getLen() + 16
-                        : $this->suite->getDhFunction()->getLen();
-                    $temp = substr($message, $handledBytes, $readBytes);
-                    $this->rs = $this->symmetricState->decryptAndHash($temp);
-                    $handledBytes += $readBytes;
-                    break;
-                case Token::EE:
-                    $this->symmetricState->mixKey(
-                        $this->suite->getDhFunction()->dh($this->e, $this->re)
-                    );
-                    break;
-                case Token::ES:
-                    $this->symmetricState->mixKey(
-                        $this->initiator
-                            ? $this->suite->getDhFunction()->dh($this->e, $this->rs)
-                            : $this->suite->getDhFunction()->dh($this->s, $this->re)
-                    );
-                    break;
-                case Token::SE:
-                    $this->symmetricState->mixKey(
-                        $this->initiator
-                            ? $this->suite->getDhFunction()->dh($this->s, $this->re)
-                            : $this->suite->getDhFunction()->dh($this->e, $this->rs)
-                    );
-                    break;
-                case Token::SS:
-                    $this->symmetricState->mixKey(
-                        $this->suite->getDhFunction()->dh($this->s, $this->rs)
-                    );
-                    break;
-                default:
-                    throw new NoiseProtocolException('Invalid message token %s.', $token);
+    private function messageOverhead(array $tokens): int
+    {
+        $keyed = $this->symmetricState->getCipherState()->hasKey();
+        $keyLength = $this->suite->getDhFunction()->getLen();
+        $overhead = 0;
+        foreach ($tokens as $token) {
+            if ($token === Token::E) {
+                $overhead += $keyLength;
+                $keyed = $keyed || $this->pskMode;
+            } elseif ($token === Token::S) {
+                $overhead += $keyLength + $this->tagLength($keyed);
+            } else {
+                $keyed = true;
             }
         }
 
-        $payloadBuffer = $this->symmetricState->decryptAndHash(
-            substr($message, $handledBytes)
-        );
+        return $overhead + $this->tagLength($keyed);
+    }
 
-        // if message patterns end, return new cipher states
-        if ($this->messagePatterns->count() === 0) {
-            $cStates = $this->symmetricState->split();
-            return new ProtocolResponse($payloadBuffer, $cStates[0], $cStates[1]);
-        } else {
-            return new ProtocolResponse($payloadBuffer);
+    private function tagLength(bool $keyed): int
+    {
+        return $keyed ? CipherState::TAG_LENGTH : 0;
+    }
+
+    private function mixEphemeral(string $publicKey): void
+    {
+        $this->symmetricState->mixHash($publicKey);
+        if ($this->pskMode) {
+            $this->symmetricState->mixKey($publicKey);
         }
+    }
+
+    private function mixKeyToken(string $token): void
+    {
+        if ($token === Token::PSK) {
+            $this->symmetricState->mixKeyAndHash(array_shift($this->presharedKeys));
+            return;
+        }
+
+        [$localKey, $remoteKey] = match ($token) {
+            Token::EE => [$this->e, $this->re],
+            Token::ES => $this->initiator ? [$this->e, $this->rs] : [$this->s, $this->re],
+            Token::SE => $this->initiator ? [$this->s, $this->re] : [$this->e, $this->rs],
+            Token::SS => [$this->s, $this->rs],
+        };
+        $this->symmetricState->mixKey($this->suite->getDhFunction()->dh($localKey, $remoteKey));
+    }
+
+    private function finishMessage(string $data): ProtocolResponse
+    {
+        ++$this->messageIndex;
+        $count = count($this->messagePatterns);
+        if ($this->messageIndex === $count) {
+            [$first, $second] = $this->symmetricState->split();
+            $response = new ProtocolResponse($data, $first, $count > 1 ? $second : null);
+            $this->handshakeHash = $this->symmetricState->getHandshakeHash();
+            $this->symmetricState = null;
+            $this->s = $this->e = $this->re = null;
+        } else {
+            $response = new ProtocolResponse($data);
+        }
+        $this->failed = false;
+
+        return $response;
     }
 }

@@ -2,7 +2,9 @@
 
 namespace Invariance\NoiseProtocol\DhFunction;
 
+use Invariance\NoiseProtocol\Exception\NoiseProtocolException;
 use Invariance\NoiseProtocol\KeyPair;
+use SodiumException;
 
 final class Curve25519 implements DhFunction
 {
@@ -24,7 +26,11 @@ final class Curve25519 implements DhFunction
 
     public function dh(KeyPair $l_KeyPair, string $r_PublicKey): string
     {
-        return sodium_crypto_scalarmult($l_KeyPair->getSecretKey(), $r_PublicKey);
+        try {
+            return sodium_crypto_scalarmult($l_KeyPair->getSecretKey(), $r_PublicKey);
+        } catch (SodiumException $e) {
+            throw new NoiseProtocolException('Invalid X25519 input: %s', $e->getMessage());
+        }
     }
 
     public function __toString(): string

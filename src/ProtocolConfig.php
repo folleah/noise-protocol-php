@@ -2,6 +2,8 @@
 
 namespace Invariance\NoiseProtocol;
 
+use Invariance\NoiseProtocol\Exception\NoiseProtocolException;
+use Invariance\NoiseProtocol\Language\HandshakePattern;
 use Invariance\NoiseProtocol\Language\PatternModifier;
 
 final class ProtocolConfig
@@ -26,6 +28,9 @@ final class ProtocolConfig
 
     private int $psks;
 
+    /** @var array<int, string> */
+    private array $presharedKeys;
+
     public function __construct(
         ProtocolSuite $suite,
         string        $handshakePattern,
@@ -35,7 +40,8 @@ final class ProtocolConfig
         ?string       $rs = null,
         ?string       $re = null,
         string        $prologue = '',
-        int           $psks = PatternModifier::NONE
+        int           $psks = PatternModifier::NONE,
+        array         $presharedKeys = []
     )
     {
         $this->suite = $suite;
@@ -46,7 +52,26 @@ final class ProtocolConfig
         $this->e = $e;
         $this->rs = $rs;
         $this->re = $re;
-        $this->psks = $psks;
+        if (($psks & PatternModifier::FALLBACK) !== 0 && $handshakePattern === HandshakePattern::XX) {
+            $this->handshakePattern = HandshakePattern::XX_FALLBACK;
+        }
+        $fallback = $this->handshakePattern === HandshakePattern::XX_FALLBACK ? PatternModifier::FALLBACK : 0;
+        $modifiers = PatternModifier::NONE;
+        foreach ($presharedKeys as $position => $key) {
+            if (!is_int($position) || $position < 0 || $position > 3 || !is_string($key) || strlen($key) !== 32) {
+                throw new NoiseProtocolException('Expected 32-byte pre-shared keys indexed by positions 0 through 3.');
+            }
+            $modifiers |= PatternModifier::PSK0 << $position;
+        }
+        $requestedPsks = $psks & ~PatternModifier::FALLBACK;
+        if ((($psks & PatternModifier::FALLBACK) !== 0 && $fallback === 0)
+            || ($requestedPsks !== 0 && $requestedPsks !== $modifiers)
+        ) {
+            throw new NoiseProtocolException('Unsupported pattern modifier or mismatched pre-shared key positions.');
+        }
+        ksort($presharedKeys);
+        $this->presharedKeys = $presharedKeys;
+        $this->psks = $modifiers | $fallback;
     }
 
     public function getSuite(): ProtocolSuite
@@ -94,11 +119,27 @@ final class ProtocolConfig
         return $this->psks;
     }
 
+    /** @return array<int, string> */
+    public function getPresharedKeys(): array
+    {
+        return $this->presharedKeys;
+    }
+
     public function getProtocolName(): string
     {
+        $patternName = $this->handshakePattern;
+        $pskNames = array_map(
+            static fn (int $position): string => 'psk' . $position,
+            array_keys($this->presharedKeys)
+        );
+        if ($pskNames !== []) {
+            $patternName .= ($this->psks & PatternModifier::FALLBACK) !== 0 ? '+' : '';
+            $patternName .= implode('+', $pskNames);
+        }
+
         return sprintf(
             'Noise_%s_%s_%s_%s',
-            $this->handshakePattern,
+            $patternName,
             (string)$this->suite->getDhFunction(),
             (string)$this->suite->getCipherFunction(),
             (string)$this->suite->getHashFunction()

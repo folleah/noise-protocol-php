@@ -4,6 +4,7 @@ namespace Invariance\NoiseProtocol\Language;
 
 final class Token
 {
+    public const PSK = 'psk';
     public const E = 'e';
     public const S = 's';
     public const ES = 'es';

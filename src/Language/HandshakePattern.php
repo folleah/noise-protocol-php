@@ -22,6 +22,7 @@ final class HandshakePattern
     public const XN = 'XN';
     public const XK = 'XK';
     public const XX = 'XX';
+    public const XX_FALLBACK = 'XXfallback';
 
     public const IN = 'IN';
     public const IK = 'IK';
@@ -122,6 +123,12 @@ final class HandshakePattern
                 new MessagePattern(Token::E, Token::EE, Token::S, Token::ES),
                 new MessagePattern(Token::S, Token::SE)
             ),
+            self::XX_FALLBACK => new self(
+                PreMessagePattern::empty(),
+                PreMessagePattern::E(),
+                new MessagePattern(Token::E, Token::EE, Token::S, Token::SE),
+                new MessagePattern(Token::S, Token::ES)
+            ),
             self::IN => new self(
                 PreMessagePattern::empty(),
                 PreMessagePattern::empty(),
@@ -153,37 +160,6 @@ final class HandshakePattern
     {
         return $this->responder;
     }
-
-//    public function localRequired(bool $initiator): bool
-//    {
-//        $preMessage = $initiator
-//            ? $this->initiator
-//            : $this->responder;
-//
-//        if ($preMessage->hasToken(Token::S)) {
-//            return true;
-//        }
-//
-//        $turnToWrite = $initiator;
-//        foreach ($this->patterns as $pattern) {
-//            if ($turnToWrite && $pattern->hasToken(Token::S)) {
-//                return true;
-//            }
-//
-//            $turnToWrite = !$turnToWrite;
-//        }
-//
-//        return false;
-//    }
-//
-//    public function remoteRequired(bool $initiator): bool
-//    {
-//        $preMessage = $initiator
-//            ? $this->initiator
-//            : $this->responder;
-//
-//        return $preMessage->hasToken(Token::S);
-//    }
 
     /**
      * @return MessagePattern[]
